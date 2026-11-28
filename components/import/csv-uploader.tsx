@@ -177,6 +177,26 @@ export function CSVUploader() {
         const data = await response.json();
         setPreview(data.preview);
         toast.success(`Imported ${data.imported} transaction${data.imported === 1 ? '' : 's'}`);
+        if (data.invalidRows > 0) {
+          const samples: { rowNumber: number; reason: string }[] = data.invalidRowSamples ?? [];
+          const more = data.invalidRows - samples.length;
+          toast.warning(
+            `Skipped ${data.invalidRows} row${data.invalidRows === 1 ? '' : 's'} that couldn't be read`,
+            {
+              description: (
+                <ul>
+                  {samples.map((s) => (
+                    <li key={s.rowNumber}>
+                      Row {s.rowNumber}: {s.reason}
+                    </li>
+                  ))}
+                  {more > 0 && <li>…and {more} more</li>}
+                </ul>
+              ),
+              duration: 15000,
+            },
+          );
+        }
         router.refresh();
       } else {
         toast.error('Upload failed');

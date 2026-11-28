@@ -68,7 +68,15 @@ export async function POST(request: NextRequest) {
       skipPatterns: csvMapping.skipPatterns,
     };
 
-    const parsedTransactions = parseCSVFile(fileContent, config);
+    const { transactions: parsedTransactions, invalidRows } = parseCSVFile(fileContent, config);
+    if (invalidRows.length > 0) {
+      console.warn(`Skipped ${invalidRows.length} invalid row(s) in ${file.name}:`, invalidRows);
+    }
+    // Report how many rows couldn't be read, with a few examples for the UI
+    const invalidRowsSummary = {
+      invalidRows: invalidRows.length,
+      invalidRowSamples: invalidRows.slice(0, 5),
+    };
 
     // Apply cutoff date filter
     let filteredTransactions = parsedTransactions;
@@ -90,6 +98,7 @@ export async function POST(request: NextRequest) {
         skipped: 0,
         skippedByCutoff,
         total: parsedTransactions.length,
+        ...invalidRowsSummary,
         preview: [],
       });
     }
@@ -215,6 +224,7 @@ export async function POST(request: NextRequest) {
         skipped: skippedCount,
         skippedByCutoff,
         total: parsedTransactions.length,
+        ...invalidRowsSummary,
         preview,
       });
     }
@@ -224,6 +234,7 @@ export async function POST(request: NextRequest) {
       success: true,
       preview: [],
       parsedCount: parsedTransactions.length,
+      ...invalidRowsSummary,
     });
   } catch (error) {
     console.error('Error uploading CSV:', error);

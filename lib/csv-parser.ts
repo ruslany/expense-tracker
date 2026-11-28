@@ -1,5 +1,5 @@
 import Papa from 'papaparse';
-import { parse, startOfDay } from 'date-fns';
+import { isValid, parse, startOfDay } from 'date-fns';
 import type { CSVFieldMapping, ParsedTransaction, Institution } from '@/types';
 
 export interface CSVParserConfig {
@@ -120,7 +120,19 @@ function repairCitiAmounts(fileContent: string): string {
   return repaired ? Papa.unparse(fixedRows) : fileContent;
 }
 
-export function parseCSVFile(fileContent: string, config: CSVParserConfig): ParsedTransaction[] {
+export interface InvalidCSVRow {
+  /** Row number as shown in a spreadsheet, counting the header as row 1. */
+  rowNumber: number;
+  reason: string;
+}
+
+export interface CSVParseResult {
+  transactions: ParsedTransaction[];
+  /** Rows that couldn't be read and were left out of `transactions`. */
+  invalidRows: InvalidCSVRow[];
+}
+
+export function parseCSVFile(fileContent: string, config: CSVParserConfig): CSVParseResult {
   if (config.institution === 'citi') {
     fileContent = repairCitiAmounts(fileContent);
   }
@@ -136,8 +148,9 @@ export function parseCSVFile(fileContent: string, config: CSVParserConfig): Pars
   }
 
   const transactions: ParsedTransaction[] = [];
+  const invalidRows: InvalidCSVRow[] = [];
 
-  for (const row of parseResult.data) {
+  for (const [index, row] of parseResult.data.entries()) {
     try {
       const transaction = parseTransaction(row, config);
 
@@ -151,12 +164,15 @@ export function parseCSVFile(fileContent: string, config: CSVParserConfig): Pars
 
       transactions.push(transaction);
     } catch (error) {
-      console.error('Error parsing row:', row, error);
-      // Continue with next row instead of failing entire import
+      // Skip the row instead of failing the entire import, and report it to the caller
+      invalidRows.push({
+        rowNumber: index + 2,
+        reason: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 
-  return transactions;
+  return { transactions, invalidRows };
 }
 
 function parseTransaction(row: Record<string, string>, config: CSVParserConfig): ParsedTransaction {
@@ -167,7 +183,10 @@ function parseTransaction(row: Record<string, string>, config: CSVParserConfig):
   if (!dateStr) {
     throw new Error('Date field is missing');
   }
-  const parsedDate = parse(dateStr, dateFormat, startOfDay(new Date()));
+  const parsedDate = parse(dateStr.trim(), dateFormat, startOfDay(new Date()));
+  if (!isValid(parsedDate)) {
+    throw new Error(`Invalid date "${dateStr}" (expected ${dateFormat})`);
+  }
   // Convert to UTC midnight to avoid timezone offset issues
   const date = new Date(
     Date.UTC(parsedDate.getFullYear(), parsedDate.getMonth(), parsedDate.getDate()),
@@ -179,8 +198,11 @@ function parseTransaction(row: Record<string, string>, config: CSVParserConfig):
   // Parse amount - handle different formats (debit/credit columns or single amount column)
   let amount = 0;
 
-  if (fieldMapping.amount && row[fieldMapping.amount]) {
+  if (fieldMapping.amount) {
     // Single amount column
+    if (!row[fieldMapping.amount]?.trim()) {
+      throw new Error('Amount field is missing');
+    }
     amount = parseAmount(row[fieldMapping.amount]);
   } else if (fieldMapping.debit && fieldMapping.credit) {
     // Separate debit/credit columns (Citi format)
@@ -188,6 +210,10 @@ function parseTransaction(row: Record<string, string>, config: CSVParserConfig):
     // Costco credit column always has negative numbers
     const credit = row[fieldMapping.credit] ? parseAmount(row[fieldMapping.credit]) * -1 : 0;
     amount = credit - debit; // Credits are positive, debits are negative
+  }
+
+  if (!Number.isFinite(amount)) {
+    throw new Error('Amount is not a valid number');
   }
 
   // Invert amount if needed (some institutions show expenses as positive)
